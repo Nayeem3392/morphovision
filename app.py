@@ -1,0 +1,92 @@
+"""MorphoVision - salt & pepper noise removal. Run: streamlit run app.py"""
+import base64, math
+import numpy as np, streamlit as st
+import streamlit.components.v1 as components
+from PIL import Image
+from denoise import add_noise, denoise, psnr, ssim, make_sample, png_bytes, restored_percent, to_gray
+
+st.set_page_config(page_title="MorphoVision", layout="wide")
+st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Grotesk:wght@400;600;700&display=swap');
+.stApp{background:radial-gradient(900px 500px at 85% -10%,#3b0764,transparent),#070312;color:#f5f3ff;font-family:'Space Grotesk',sans-serif}
+#MainMenu,footer{display:none}
+.hero{padding:28px;border:2px solid #a3e635;border-radius:24px;background:linear-gradient(135deg,#1e1b4b,#581c87);box-shadow:0 0 40px rgba(163,230,53,.25)}
+.hero h1{font-family:'Archivo Black',sans-serif;font-size:clamp(2.2rem,6vw,4.5rem);line-height:.95;margin:0;text-transform:uppercase}
+.hero p{font-size:1.1rem;max-width:42rem}
+.sticker{display:inline-block;padding:6px 14px;border-radius:999px;border:2px solid #f5f3ff;background:#a3e635;color:#111827;font-weight:700;transform:rotate(-2deg);margin:4px}
+.marquee{overflow:hidden;white-space:nowrap;border:2px solid #a3e635;border-radius:12px;background:#22d3ee;color:#111827;font-weight:700;padding:8px;margin:16px 0}
+.card{border:2px solid #a3e635;border-radius:18px;padding:18px;background:#150a2e;box-shadow:0 0 40px rgba(163,230,53,.25);text-align:center}
+.card b{font-size:2rem;display:block}
+.stButton>button,.stDownloadButton>button{border:2px solid #a3e635!important;border-radius:999px!important;font-weight:700!important;background:#a3e635!important;color:#111827!important}
+</style>""", unsafe_allow_html=True)
+
+st.markdown("""<div class="hero"><span class="sticker">NEON LAB // v2</span>
+<h1>Noise in.<br>Clean out.</h1><p>Salt and pepper noise, deleted. Drag the slider, crank the noise, watch median and morphology fight for your pixels.</p>
+<span class="sticker">before / after slider</span><span class="sticker">honest PSNR + SSIM</span><span class="sticker">download PNG</span></div>
+<div class="marquee">SALT ✦ PEPPER ✦ GONE ✦ PSNR ✦ SSIM ✦ DRAG THE SLIDER ✦ SALT ✦ PEPPER ✦ GONE ✦ PSNR ✦ SSIM ✦ DRAG THE SLIDER ✦ SALT ✦ PEPPER ✦ GONE ✦ PSNR ✦ SSIM ✦ DRAG THE SLIDER ✦ </div>""", unsafe_allow_html=True)
+
+with st.sidebar:
+    st.header("Controls")
+    source = st.radio("Image source", ["Generated sample", "Upload my image"])
+    sample = st.selectbox("Sample", ["shapes", "rings", "checker"], disabled=source != "Generated sample")
+    uploaded = st.file_uploader("Upload JPG/PNG", type=["jpg","jpeg","png"], disabled=source != "Upload my image")
+    mode = st.radio("Mode", ["Add noise, then clean it (metrics vs original)", "Clean my already-noisy photo (no ground truth)"])
+    density = st.slider("Noise level", 0, 40, 8, 1, format="%d%%") / 100
+    seed = st.number_input("Noise seed", 0, 99999, 42)
+    method = st.selectbox("Filter", ["median", "morph", "hybrid"],
+        format_func=lambda m: {"median":"Median (best all-round)","morph":"Morphological open-close","hybrid":"Hybrid median + morphology"}[m])
+    k = st.slider("Kernel size", 3, 9, 3, 2)
+
+if source == "Generated sample":
+    original = make_sample(sample)
+elif uploaded:
+    original = to_gray(Image.open(uploaded))
+else:
+    st.info("Upload an image in the sidebar, or switch to a generated sample.")
+    st.stop()
+
+synthetic = mode.startswith("Add noise")
+noisy = add_noise(original, density, int(seed)) if synthetic else original
+cleaned = denoise(noisy, method, k)
+
+def uri(img): return "data:image/png;base64," + base64.b64encode(png_bytes(img)).decode()
+h, w = noisy.shape; height = int(min(640, max(300, 900*h/w)))
+slider = """
+<style>body{margin:0;font-family:sans-serif}#w{position:relative;max-width:900px;margin:auto;aspect-ratio:__W__/__H__;overflow:hidden;border-radius:18px;border:__BORDER__;cursor:ew-resize;touch-action:none}
+img{position:absolute;inset:0;width:100%;height:100%}#top{clip-path:inset(0 50% 0 0)}
+#bar{position:absolute;top:0;bottom:0;left:50%;width:4px;background:__ACCENT__}
+.tag{position:absolute;top:12px;background:#000a;color:#fff;padding:4px 12px;border-radius:999px;font-weight:700}</style>
+<div id="w"><img src="__CLEAN__"><img id="top" src="__NOISY__">
+<span class="tag" style="left:12px">NOISY</span><span class="tag" style="right:12px">CLEAN</span><div id="bar"></div></div>
+<script>const w=document.getElementById('w'),t=document.getElementById('top'),b=document.getElementById('bar');let d=false;
+function p(e){const r=w.getBoundingClientRect();let x=Math.max(0,Math.min(100,(e.clientX-r.left)/r.width*100));t.style.clipPath='inset(0 '+(100-x)+'% 0 0)';b.style.left=x+'%';}
+w.addEventListener('pointerdown',e=>{d=true;p(e)});w.addEventListener('pointermove',e=>d&&p(e));
+addEventListener('pointerup',()=>d=false);</script>"""
+slider = (slider.replace("__W__", str(w)).replace("__H__", str(h))
+    .replace("__BORDER__", "2px solid #a3e635").replace("__ACCENT__", "#a3e635")
+    .replace("__CLEAN__", uri(cleaned)).replace("__NOISY__", uri(noisy)))
+components.html(slider, height=height+10)
+st.caption("Drag the slider. Left = noisy, right = cleaned.")
+
+c1, c2, c3 = st.columns(3)
+c1.image(original, caption="Original" if synthetic else "Your photo", use_container_width=True)
+c2.image(noisy, caption=f"Noisy ({density*100:.0f}%)" if synthetic else "Input", use_container_width=True)
+c3.image(cleaned, caption=f"Cleaned - {method} {k}x{k}", use_container_width=True)
+
+if synthetic:
+    p_n, p_c = psnr(original, noisy), psnr(original, cleaned)
+    s_n, s_c = ssim(original, noisy), ssim(original, cleaned)
+    rest = restored_percent(original, noisy, cleaned)
+    fmt = lambda v: "perfect" if math.isinf(v) else f"{v:.2f} dB"
+    cols = st.columns(4)
+    for col, val, lab in zip(cols, [fmt(p_c), f"{s_c:.3f}", "n/a" if rest is None else f"{rest:.1f}%", f"{density*100:.0f}%"],
+            [f"PSNR (noisy was {fmt(p_n)})", f"SSIM (noisy was {s_n:.3f})", "Corrupted pixels restored", "Noise added"]):
+        col.markdown(f'<div class="card"><b>{val}</b>{lab}</div>', unsafe_allow_html=True)
+    st.caption("Honest metrics: measured against the true original, because the noise here is synthetic and seeded. Higher PSNR/SSIM = closer to original.")
+else:
+    st.warning("No PSNR/SSIM shown: your photo has no ground-truth original, so a score would be invented. Judge by the slider.")
+
+d1, d2 = st.columns(2)
+d1.download_button("Download cleaned PNG", png_bytes(cleaned), "cleaned.png", "image/png", use_container_width=True)
+d2.download_button("Download noisy PNG", png_bytes(noisy), "noisy.png", "image/png", use_container_width=True)
+st.markdown("---\nMorphoVision v2 - numpy + Streamlit, CPU-light. No OpenCV needed.")
